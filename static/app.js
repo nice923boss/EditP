@@ -380,8 +380,13 @@ const getPath = (obj, path) => path.split(".").reduce((o, k) => o?.[k], obj);
 
 function setPath(obj, path, value) {
   const [head, ...rest] = path.split(".");
-  return rest.length ? { ...obj, [head]: setPath(obj[head] || {}, rest.join("."), value) } : { ...obj, [head]: value };
+  const next = rest.length ? setPath(obj[head] || (/^\d+$/.test(rest[0]) ? [] : {}), rest.join("."), value) : value;
+  if (Array.isArray(obj)) return Object.assign([...obj], { [head]: next }); // gradient.stops.N keeps a list
+  return { ...obj, [head]: next };
 }
+
+// picking a gradient colour switches the fill to the gradient, picking the plain colour switches it back
+const fillFor = (k) => (k.startsWith("gradient.") ? "gradient" : k === "color" ? "solid" : null);
 
 let styleTimer = null;
 
@@ -392,6 +397,12 @@ function onStyleInput(key, field) {
   const value = field.type === "number" ? Number(raw) : raw;
   if (field.type === "number" && (raw === "" || Number.isNaN(value))) return;
   it.style = setPath(it.style, field.dataset.k, value);
+  const fill = fillFor(field.dataset.k);
+  if (fill) {
+    it.style = { ...it.style, fill };
+    const select = field.closest("li")?.querySelector('[data-k="fill"]');
+    if (select) select.value = fill;
+  }
   it.styleEdited = true;
   touch();
   record(`調整第 ${S.items.indexOf(it) + 1} 項樣式`, `style:${key}`);

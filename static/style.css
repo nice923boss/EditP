@@ -175,6 +175,9 @@ textarea { width: 100%; resize: vertical; }
 .style-grid label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
 .style-grid input, .style-grid select { width: 90px; }
 .style-grid input[type="color"] { padding: 0 2px; height: 26px; }
+.style-grid .stops { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
+.style-grid .stops span { display: flex; gap: 4px; }
+.style-grid .stops input { width: 34px; }
 .style-note { margin: 4px 0 0; }
 
 .actions { display: flex; gap: 6px; }

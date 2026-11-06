@@ -512,4 +512,13 @@ def edit(body: EditRequest) -> dict:
     return _jsonable(out)
 
 
-app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+class FreshStatic(StaticFiles):
+    """The browser revalidates the UI on every load, so an updated EditP never runs yesterday's app.js."""
+
+    def file_response(self, *args, **kwargs) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+app.mount("/", FreshStatic(directory=STATIC, html=True), name="static")

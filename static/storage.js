@@ -15,10 +15,15 @@ function entries() {
   return out;
 }
 
+// a style saved before gradient fills existed gets a solid fill, and stops of its own colour to start editing from
+const withGradient = (it) => (it.style && !it.style.gradient ? {
+  ...it, style: { fill: "solid", gradient: { angle: 0, stops: Array(5).fill(it.style.color) }, ...it.style },
+} : it);
+
 export function loadList(imageKey) {
   try {
     const saved = JSON.parse(localStorage.getItem(PREFIX + imageKey));
-    return Array.isArray(saved?.items) && saved.items.length ? saved.items : null;
+    return Array.isArray(saved?.items) && saved.items.length ? saved.items.map(withGradient) : null;
   } catch {
     return null;
   }

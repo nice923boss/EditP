@@ -175,7 +175,26 @@ def _glow_alpha(alpha: np.ndarray, radius: int, strength: float) -> np.ndarray:
     return np.clip(blur * (strength / level), 0, 1)
 
 
-def _composite(rgb: np.ndarray, layers: list[tuple[str, np.ndarray]], left: int, top: int) -> np.ndarray:
+def ramp(xs: np.ndarray, ys: np.ndarray, ref_xs: np.ndarray, ref_ys: np.ndarray, angle: float) -> np.ndarray:
+    """Position in [0, 1] of points along angle (0 = left to right, 90 = top to bottom), 0 and 1 at the ref points' ends."""
+    ux, uy = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    ref = ref_xs * ux + ref_ys * uy
+    lo, span = float(ref.min()), max(float(ref.max() - ref.min()), 1e-6)
+    return np.clip((xs * ux + ys * uy - lo) / span, 0, 1)
+
+
+def gradient_fill(alpha: np.ndarray, gradient: dict) -> np.ndarray:
+    """(h, w, 3) colours of gradient['stops'] spread evenly across the glyphs in alpha along gradient['angle']."""
+    stops = np.array([from_hex(c) for c in gradient["stops"]], np.float32)
+    ys, xs = np.nonzero(alpha > 0)
+    yy, xx = np.mgrid[:alpha.shape[0], :alpha.shape[1]]
+    t = ramp(xx, yy, xs, ys, float(gradient.get("angle", 0)))
+    pos = np.linspace(0, 1, len(stops))
+    return np.stack([np.interp(t, pos, stops[:, c]) for c in range(3)], -1).astype(np.float32)
+
+
+def _composite(rgb: np.ndarray, layers: list[tuple[str | np.ndarray, np.ndarray]], left: int, top: int) -> np.ndarray:
+    """Blend layers (colour as hex or an (h, w, 3) array matching the alpha, alpha) bottom to top."""
     out = rgb.copy()
     h, w = rgb.shape[:2]
     ah, aw = layers[0][1].shape
@@ -185,7 +204,8 @@ def _composite(rgb: np.ndarray, layers: list[tuple[str, np.ndarray]], left: int,
     region = out[y1:y2, x1:x2].astype(np.float32)
     for color, alpha in layers:
         a = alpha[y1 - top:y2 - top, x1 - left:x2 - left][..., None]
-        region = region * (1 - a) + from_hex(color) * a
+        c = from_hex(color) if isinstance(color, str) else color[y1 - top:y2 - top, x1 - left:x2 - left]
+        region = region * (1 - a) + c * a
     out[y1:y2, x1:x2] = np.clip(region + 0.5, 0, 255).astype(np.uint8)
     return out
 
@@ -216,15 +236,29 @@ def draw(rgb: np.ndarray, style: dict, text: str) -> np.ndarray:
 
     glow = style.get("glow") or {}
     outline = style.get("outline") or {}
+    shadow = style.get("shadow") or {}
     radius, strength = int(glow.get("radius", 0)), float(glow.get("strength", 0))
     width = int(outline.get("width", 0))
-    m = 2 * radius + width + 2
+    sdx, sdy = int(round(float(shadow.get("dx", 0)))), int(round(float(shadow.get("dy", 0))))
+    sblur = max(float(shadow.get("blur", 0)), 0.0)
+    m = 2 * radius + width + 2 + max(abs(sdx), abs(sdy)) + int(np.ceil(3 * sblur))
     alpha = np.pad(a.astype(np.float32) / 255, m)
+    front = alpha
+    if width > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * width + 1, 2 * width + 1))
+        front = cv2.dilate(alpha, k)
     layers = []
+    if sdx or sdy or sblur:  # a copy of fill + outline moved behind them; the margin keeps np.roll from wrapping
+        cast = np.roll(front, (sdy, sdx), axis=(0, 1))
+        layers.append((shadow.get("color", "#000000"), cv2.GaussianBlur(cast, (0, 0), sblur) if sblur else cast))
     if radius > 0 and strength > 0:
         layers.append((glow.get("color") or style["color"], _glow_alpha(alpha, radius, strength)))
     if width > 0:
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * width + 1, 2 * width + 1))
-        layers.append((outline.get("color", "#000000"), cv2.dilate(alpha, k)))
-    layers.append((style["color"], alpha))
+        layers.append((outline.get("color", "#000000"), front))
+    gradient = style.get("gradient") or {}
+    stops = [c for c in gradient.get("stops") or [] if c]  # a list saved before gradients existed can leave gaps
+    if style.get("fill") == "gradient" and len(stops) >= 2:
+        layers.append((gradient_fill(alpha, {**gradient, "stops": stops}), alpha))
+    else:
+        layers.append((style["color"], alpha))
     return _composite(rgb, layers, int(round(origin_x - ox)) - m, int(round(origin_y - oy)) - m)

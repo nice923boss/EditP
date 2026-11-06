@@ -44,6 +44,14 @@ def test_health(client):
     assert isinstance(body["engine"], dict)
 
 
+@pytest.mark.parametrize("path", ["/", "/app.js", "/storage.js"])
+def test_ui_files_are_revalidated_so_an_update_shows_up(client, path):
+    resp = client.get(path)
+    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+    again = client.get(path, headers={"If-None-Match": resp.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
 def test_get_config_never_returns_the_key(client):
     body = client.get("/api/config").json()
     assert body["api_key"] == "sk-tes…cdef"

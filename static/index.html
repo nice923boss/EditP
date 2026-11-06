@@ -167,10 +167,17 @@
         <label>字距<input data-k="tracking" type="number" step="0.5"></label>
         <label>顏色<input data-k="color" type="color"></label>
         <label>對齊<select data-k="align"><option value="left">靠左</option><option value="center">置中</option><option value="right">靠右</option></select></label>
+        <label>填色<select data-k="fill"><option value="solid">單色</option><option value="gradient">漸層</option></select></label>
+        <label title="0 為左到右，90 為上到下">漸層角度<input data-k="gradient.angle" type="number" min="0" max="359" step="15"></label>
+        <div class="stops">漸層顏色<span><input data-k="gradient.stops.0" type="color" title="起點"><input data-k="gradient.stops.1" type="color"><input data-k="gradient.stops.2" type="color" title="中間"><input data-k="gradient.stops.3" type="color"><input data-k="gradient.stops.4" type="color" title="終點"></span></div>
         <label>光暈半徑<input data-k="glow.radius" type="number" min="0" max="30" step="1"></label>
         <label>光暈強度<input data-k="glow.strength" type="number" min="0" max="1" step="0.05"></label>
         <label>描邊寬度<input data-k="outline.width" type="number" min="0" max="20" step="1"></label>
         <label>描邊顏色<input data-k="outline.color" type="color"></label>
+        <label>陰影水平<input data-k="shadow.dx" type="number" step="1"></label>
+        <label>陰影垂直<input data-k="shadow.dy" type="number" step="1"></label>
+        <label>陰影模糊<input data-k="shadow.blur" type="number" min="0" max="20" step="1"></label>
+        <label>陰影顏色<input data-k="shadow.color" type="color"></label>
         <label>水平位移<input data-k="dx" type="number" step="1"></label>
         <label>垂直位移<input data-k="dy" type="number" step="1"></label>
       </div>

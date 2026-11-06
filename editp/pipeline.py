@@ -16,18 +16,21 @@ def auto_style(rgb: np.ndarray, box: Box, ref_text: str, new_text: str) -> dict:
     h, w = rgb.shape[:2]
     refs = [t for t in dict.fromkeys((ref_text.strip(), new_text.strip())) if t]
     meas = style.measure(rgb, box)
-    base = {"align": "left", "dx": 0, "dy": 0, "outline": {"width": 0, "color": "#000000"},
-            "ref_text": refs[0] if refs else ""}
+    base = {"align": "left", "dx": 0, "dy": 0, "outline": dict(style.NO_OUTLINE), "shadow": dict(style.NO_SHADOW),
+            "fill": "solid", "ref_text": refs[0] if refs else ""}
     if meas is None:
         return {
             **base, "font": "sans", "weight": 400, "size": max(8.0, (box[3] - box[1]) * 0.8), "tracking": 0,
-            "color": "#ffffff", "glow": {"radius": 0, "strength": 0}, "ink": list(box),
+            "color": "#ffffff", "gradient": {"angle": 0, "stops": ["#ffffff"] * style.GRADIENT_STOPS},
+            "glow": {"radius": 0, "strength": 0}, "ink": list(box),
             "erase": pad_box(box, ERASE_PAD, w, h), "fit_score": 0,
         }
     fits = [{**render.fit(meas, r), "ref_text": r} for r in refs]
     fitted = max(fits, key=lambda f: f["fit_score"]) if fits else {"font": "sans", "weight": 400, "size": 12, "tracking": 0, "fit_score": 0}
-    erase = union_box(pad_box(box, ERASE_PAD, w, h), pad_box(meas["ink"], meas["glow"]["radius"] + 3, w, h))
-    return {**base, **fitted, "color": meas["color"], "glow": meas["glow"], "ink": meas["ink"], "erase": erase}
+    # extent covers the outline and shadow as well as the fill
+    erase = union_box(pad_box(box, ERASE_PAD, w, h), pad_box(meas["extent"], meas["glow"]["radius"] + 3, w, h))
+    return {**base, **fitted, "color": meas["color"], "fill": meas["fill"], "gradient": meas["gradient"],
+            "glow": meas["glow"], "outline": meas["outline"], "shadow": meas["shadow"], "ink": meas["ink"], "erase": erase}
 
 
 def apply(rgb: np.ndarray, edits: list[dict], erase_cache: dict | None = None) -> tuple[np.ndarray, list[dict]]:
