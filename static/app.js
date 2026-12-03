@@ -2,6 +2,7 @@
 import { createHistory } from "./history.js";
 import { createOverlay } from "./overlay.js";
 import { loadList, saveList } from "./storage.js";
+import { fillFor, setPath, showField } from "./style-fields.js";
 import { setupUpload, uploadFile } from "./upload.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -315,11 +316,11 @@ function removeItem(key) {
   syncPanel();
 }
 
-function focusItem(key, { label = false } = {}) {
+function focusItem(key, { label = false, scroll = true } = {}) {
   S.focusKey = key;
   overlay.draw();
   syncPanel();
-  el.items.querySelector(`[data-key="${key}"]`)?.scrollIntoView({ block: "nearest" });
+  if (scroll) el.items.querySelector(`[data-key="${key}"]`)?.scrollIntoView({ block: "nearest" });
   if (label) overlay.focusLabel(key);
 }
 
@@ -376,25 +377,13 @@ const overlay = createOverlay(el, S, {
 
 // ---- batch list panel --------------------------------------------------------------------------------------
 
-const getPath = (obj, path) => path.split(".").reduce((o, k) => o?.[k], obj);
-
-function setPath(obj, path, value) {
-  const [head, ...rest] = path.split(".");
-  const next = rest.length ? setPath(obj[head] || (/^\d+$/.test(rest[0]) ? [] : {}), rest.join("."), value) : value;
-  if (Array.isArray(obj)) return Object.assign([...obj], { [head]: next }); // gradient.stops.N keeps a list
-  return { ...obj, [head]: next };
-}
-
-// picking a gradient colour switches the fill to the gradient, picking the plain colour switches it back
-const fillFor = (k) => (k.startsWith("gradient.") ? "gradient" : k === "color" ? "solid" : null);
-
 let styleTimer = null;
 
 function onStyleInput(key, field) {
   const it = itemByKey(key);
   if (!it?.style) return;
   const raw = field.value;
-  const value = field.type === "number" ? Number(raw) : raw;
+  const value = field.type === "checkbox" ? field.checked : field.type === "number" ? Number(raw) : raw;
   if (field.type === "number" && (raw === "" || Number.isNaN(value))) return;
   it.style = setPath(it.style, field.dataset.k, value);
   const fill = fillFor(field.dataset.k);
@@ -413,12 +402,14 @@ function onStyleInput(key, field) {
 function makeRow(key) {
   const li = $("#item-tpl").content.firstElementChild.cloneNode(true);
   li.dataset.key = key;
-  li.addEventListener("click", (ev) => { if (!ev.target.closest(".remove")) focusItem(key); });
+  // on pointerdown, not click: focusItem re-syncs the fields, and doing that inside a checkbox's click would undo the
+  // toggle; no scroll, since moving the row before the button comes up would land the click on another field
+  li.addEventListener("pointerdown", (ev) => { if (!ev.target.closest(".remove")) focusItem(key, { scroll: false }); });
   li.querySelector(".remove").addEventListener("click", () => removeItem(key));
   const input = li.querySelector(".new-text");
   input.addEventListener("input", () => setText(key, input.value));
   for (const field of li.querySelectorAll("[data-k]")) {
-    field.addEventListener(field.tagName === "SELECT" || field.type === "color" ? "change" : "input",
+    field.addEventListener(field.tagName === "SELECT" || ["color", "checkbox"].includes(field.type) ? "change" : "input",
       () => onStyleInput(key, field));
   }
   return li;
@@ -458,9 +449,11 @@ function syncPanel() {
     input.classList.toggle("deleting", it.newText.trim() === "");
     for (const field of li.querySelectorAll("[data-k]")) {
       field.disabled = !it.style;
-      const v = it.style ? getPath(it.style, field.dataset.k) : undefined;
-      if (v !== undefined && document.activeElement !== field) field.value = v;
+      showField(field, it.style);
     }
+    const fitNote = li.querySelector(".fit-note");
+    fitNote.hidden = !it.style?.fit_size;
+    fitNote.textContent = it.style?.fit_size ? `新文字比原框寬，實際字級縮為 ${it.style.fit_size}` : "";
     li.querySelector(".style-note").hidden = Boolean(it.style);
   });
   el.count.textContent = S.items.length;
@@ -489,7 +482,7 @@ function applyAll({ amend = false } = {}) {
       if (gen !== S.gen) return;
       data.styles.forEach((st, i) => {
         const it = itemByKey(sent[i]);
-        if (it && !(it.styleEdited && dirty())) it.style = st;
+        if (it && !(it.styleEdited && S.editSeq !== seq)) it.style = st; // keep a tweak made while this render ran
       });
       S.appliedSeq = seq;
       S.hasResult = edits.length > 0;

@@ -1,4 +1,5 @@
 """Fit a font to measured text and draw replacement text with the same look."""
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -162,6 +163,32 @@ def fit(meas: dict, ref_text: str) -> dict:
         attempt(family, weight, s0, natural_w, k + d)
     score, family, weight, size, tracking = best[:5]
     return {"font": family, "weight": weight, "size": float(size), "tracking": round(tracking, 2), "fit_score": round(score, 3)}
+
+
+def _room(style: dict, box: Sequence[float]) -> float:
+    """Width the drawn line may take: from the anchor set by style['align'] on the original ink to box's edges."""
+    ix1, _, ix2, _ = style["ink"]
+    x1, x2 = min(box[0], ix1), max(box[2], ix2)  # the original ink always fits, even where it pokes past the box
+    align = style.get("align", "left")
+    if align == "center":
+        return 2 * min((ix1 + ix2) / 2 - x1, x2 - (ix1 + ix2) / 2)
+    return ix2 - x1 if align == "right" else x2 - ix1
+
+
+def fit_size(style: dict, text: str, box: Sequence[float]) -> float | None:
+    """Font size below style['size'] at which text's ink fits inside box (tracking shrinks with it),
+    or None when it already fits at style['size'] or style['fit'] is off."""
+    if not style.get("fit", True):
+        return None
+    room, size = _room(style, box), float(style["size"])
+    tracking, weight = float(style.get("tracking", 0)), int(style["weight"])
+    s = size
+    for _ in range(6):  # ink width is close to proportional to size, so this settles in two or three steps
+        shape = _shape(text, style["font"], s, weight, tracking * s / size)
+        if shape is None or shape.shape[1] <= room:
+            break
+        s = max(1.0, np.floor(s * min(room / shape.shape[1], 0.995) * 10) / 10)
+    return None if s == size else float(s)
 
 
 def _glow_alpha(alpha: np.ndarray, radius: int, strength: float) -> np.ndarray:

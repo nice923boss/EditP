@@ -17,7 +17,7 @@ def auto_style(rgb: np.ndarray, box: Box, ref_text: str, new_text: str) -> dict:
     refs = [t for t in dict.fromkeys((ref_text.strip(), new_text.strip())) if t]
     meas = style.measure(rgb, box)
     base = {"align": "left", "dx": 0, "dy": 0, "outline": dict(style.NO_OUTLINE), "shadow": dict(style.NO_SHADOW),
-            "fill": "solid", "ref_text": refs[0] if refs else ""}
+            "fill": "solid", "ref_text": refs[0] if refs else "", "fit": True}
     if meas is None:
         return {
             **base, "font": "sans", "weight": 400, "size": max(8.0, (box[3] - box[1]) * 0.8), "tracking": 0,
@@ -37,6 +37,8 @@ def apply(rgb: np.ndarray, edits: list[dict], erase_cache: dict | None = None) -
     """edits: [{box, old_text, new_text, style?}]. A style without 'ink' is merged over the measured one.
 
     Returns the result image and the full style used for each edit (send it back to re-render with tweaks).
+    With style['fit'] on (the default), a line too wide for its box is drawn smaller; 'fit_size' is that size,
+    None when the text fits at 'size'.
     """
     styles = []
     for e in edits:
@@ -52,7 +54,13 @@ def apply(rgb: np.ndarray, edits: list[dict], erase_cache: dict | None = None) -
         if erase_cache is not None:
             erase_cache.clear()
             erase_cache[key] = out
+    used = []
     for e, s in zip(edits, styles):
-        if e["new_text"].strip():
-            out = render.draw(out, s, e["new_text"])
-    return out, styles
+        text = e["new_text"]
+        size = render.fit_size(s, text, e["box"]) if text.strip() else None
+        if size:  # tracking shrinks with the glyphs so the spacing keeps its look
+            out = render.draw(out, {**s, "size": size, "tracking": float(s.get("tracking", 0)) * size / float(s["size"])}, text)
+        elif text.strip():
+            out = render.draw(out, s, text)
+        used.append({**s, "fit_size": size})
+    return out, used
