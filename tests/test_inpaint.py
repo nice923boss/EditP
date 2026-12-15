@@ -42,3 +42,28 @@ def test_erase_falls_back_to_opencv_without_lama(monkeypatch):
     outside = np.ones((80, 120), bool)
     outside[28:42, 38:82] = False
     assert (out[outside] == 200).all()
+
+
+def test_erase_row_masks_the_band_but_writes_back_only_the_box(monkeypatch):
+    """A glyph inside a line: its neighbours are masked as context, yet they stay untouched in the result."""
+    masks: list = []
+    monkeypatch.setattr(inpaint, "_lama", lambda: fake_lama(masks))
+    rgb = np.full((200, 300, 3), 200, np.uint8)
+    box = [140, 80, 160, 100]  # the crop reaches ctx = 64 past it: rows 16..164, columns 76..224
+
+    out = inpaint.erase(rgb, [box], [True])
+
+    assert masks[0].shape == (148, 148)
+    assert masks[0][64:84, :].all()  # the whole row band across the crop is masked
+    assert not masks[0][:64].any() and not masks[0][84:].any()
+    assert (out[80:100, 140:160] == FILL).all()
+    outside = np.ones((200, 300), bool)
+    outside[80:100, 140:160] = False
+    assert (out[outside] == 200).all()
+
+
+def test_style_defaults_erase_row_off(monkeypatch):
+    from editp import pipeline
+    rgb = np.full((80, 200, 3), 30, np.uint8)
+    st = pipeline.auto_style(rgb, [20, 20, 180, 60], "", "新字")
+    assert st["erase_row"] is False

@@ -9,7 +9,7 @@ const $ = (sel) => document.querySelector(sel);
 const el = {
   viewport: $("#viewport"), stage: $("#stage"), img: $("#img"), svg: $("#overlay"), labels: $("#labels"),
   empty: $("#empty"), status: $("#status"), path: $("#path"), items: $("#items"), count: $("#count"),
-  listEmpty: $("#list-empty"), instruction: $("#instruction"), reason: $("#plan-reason"),
+  listEmpty: $("#list-empty"), instruction: $("#instruction"), reason: $("#plan-reason"), log: $("#ai-log"),
   apply: $("#btn-apply"), hint: $("#tool-hint"), undo: $("#btn-undo"), redo: $("#btn-redo"), engine: $("#engine"),
   close: $("#btn-close"),
 };
@@ -167,6 +167,7 @@ function loadImage(data) {
   el.path.value = data.path;
   el.close.disabled = false;
   el.reason.hidden = true;
+  clearLog();
   el.empty.hidden = true;
   el.stage.hidden = false;
   overlay.clear();
@@ -204,6 +205,7 @@ async function closeImage() {
   el.path.value = "";
   el.close.disabled = true;
   el.reason.hidden = true;
+  clearLog();
   el.stage.hidden = true;
   el.empty.hidden = false;
   el.img.removeAttribute("src");
@@ -230,7 +232,7 @@ function restoreList(key) {
 
 function refreshImage() {
   const showResult = S.view === "result" && S.hasResult;
-  el.img.src = showResult ? `/api/image?which=result&v=${S.version}` : `/api/image?which=original&g=${S.gen}`;
+  el.img.src = showResult ? `/api/image?which=result&g=${S.gen}&v=${S.version}` : `/api/image?which=original&g=${S.gen}`;
 }
 
 async function openImage(path) {
@@ -473,7 +475,8 @@ function applyAll({ amend = false } = {}) {
   const seq = S.editSeq;
   const sent = S.items.map((it) => it.key);
   const edits = S.items.map((it) => ({
-    box: it.box, old_text: it.oldText, new_text: it.newText, ...(it.styleEdited ? { style: it.style } : {}),
+    box: it.box, old_text: it.oldText, new_text: it.newText, line_id: it.lineId ?? null,
+    ...(it.styleEdited ? { style: it.style } : {}),
   }));
   const label = edits.length ? `擦除並重繪 ${edits.length} 行中…` : "清單是空的，還原原圖…";
   S.applying = (async () => {
@@ -487,6 +490,7 @@ function applyAll({ amend = false } = {}) {
       S.appliedSeq = seq;
       S.hasResult = edits.length > 0;
       S.version = data.version;
+      S.renderedKeys = sent; // /api/check answers per edit of this render, in this order
       if (S.hasResult) setView("result");
       refreshImage();
       syncPanel();
@@ -587,7 +591,7 @@ let savedPath = null;
 
 function showSaved({ name, path, where }) {
   savedPath = path;
-  $("#saved-img").src = `/api/image?which=result&v=${S.version}`;
+  $("#saved-img").src = `/api/image?which=result&g=${S.gen}&v=${S.version}`;
   $("#saved-name").textContent = name;
   $("#saved-where").textContent = path || where;
   $("#saved-reveal").hidden = !path;
@@ -604,39 +608,197 @@ $("#saved-copy").addEventListener("click", () => navigator.clipboard.writeText(s
   .catch(() => { $("#saved-msg").textContent = "瀏覽器不允許複製，請手動選取上面的路徑"; }));
 $("#saved-close").addEventListener("click", () => savedDlg.close());
 
-// ---- AI instruction ----------------------------------------------------------------------------------------
+// ---- AI assistant ------------------------------------------------------------------------------------------
+// 只解析 lists the plan; 交給 AI plans, applies, then has the model look at before/after crops of every change
+// (right text? old text erased cleanly? traditional Chinese?) and fixes what it can, up to MAX_FIX_ROUNDS times.
+
+const MAX_FIX_ROUNDS = 2;
+const aiButtons = () => [$("#btn-plan"), $("#btn-assist")];
+
+function clearLog() {
+  el.log.replaceChildren();
+  el.log.hidden = true;
+}
+
+function log(text, kind = "") {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (kind) li.className = kind;
+  el.log.append(li);
+  el.log.hidden = false;
+  li.scrollIntoView({ block: "nearest" });
+  return li;
+}
+
+// put the planned edits into the list; returns how many lines changed
+function takeEdits(edits) {
+  let n = 0;
+  for (const e of edits) {
+    const line = S.lines.find((l) => l.id === e.id);
+    if (!line) continue;
+    const it = lineItem(line);
+    if (it.newText === e.new_text && it.touched) continue;
+    it.newText = e.new_text;
+    it.touched = true;
+    n += 1;
+  }
+  if (n) touch();
+  overlay.draw();
+  syncPanel();
+  return n;
+}
+
+async function plan(instruction, gen) {
+  const data = await task("AI 解析指令中…", () => api("/api/plan", { instruction }));
+  if (gen !== S.gen) return null;
+  mergeLines(data.lines);
+  const n = takeEdits(data.edits);
+  if (n) record(`AI 解析加入 ${n} 項`);
+  el.reason.hidden = !data.reason;
+  el.reason.textContent = data.source === "rule" ? data.reason : `AI 判讀：${data.reason}`;
+  return { ...data, added: n };
+}
+
+function startAi() {
+  const instruction = el.instruction.value.trim();
+  if (!S.image) return setStatus("尚未開啟圖片", "error"), null;
+  if (!instruction) return setStatus("請先輸入修改指令", "error"), null;
+  if (S.applying || S.restoring) return setStatus("還在處理上一個動作，請稍候再試", "error"), null;
+  for (const b of aiButtons()) b.disabled = true;
+  return instruction;
+}
+
+function endAi() {
+  for (const b of aiButtons()) b.disabled = false;
+}
 
 async function runPlan() {
-  const instruction = el.instruction.value.trim();
-  if (!S.image) return setStatus("尚未開啟圖片", "error");
-  if (!instruction) return setStatus("請先輸入修改指令", "error");
-  const gen = S.gen;
-  const btn = $("#btn-plan");
-  btn.disabled = true;
+  const instruction = startAi();
+  if (!instruction) return;
+  clearLog();
   try {
-    const data = await task("AI 解析指令中…", () => api("/api/plan", { instruction }));
-    if (gen !== S.gen) return;
-    mergeLines(data.lines);
-    for (const e of data.edits) {
-      const line = S.lines.find((l) => l.id === e.id);
-      if (!line) continue;
-      const it = lineItem(line);
-      it.newText = e.new_text;
-      it.touched = true;
-    }
-    touch();
-    if (data.edits.length) record(`AI 解析加入 ${data.edits.length} 項`);
-    overlay.draw();
-    syncPanel();
-    el.reason.hidden = !data.reason;
-    el.reason.textContent = data.source === "rule" ? data.reason : `AI 判讀：${data.reason}`;
+    const data = await plan(instruction, S.gen);
+    if (!data) return;
     setStatus(data.edits.length
       ? `AI 找到 ${data.edits.length} 處要改，已加入清單；確認後按「全部套用」`
       : "AI 沒有找到要改的地方，可改用箭頭指定");
   } catch {
     // task() already shows the error
   } finally {
-    btn.disabled = false;
+    endAi();
+  }
+}
+
+const quote = (t) => (t.trim() ? `「${t}」` : "（刪除）");
+
+// one round's fixes from /api/check into the list; returns how many changes were made
+function takeFixes(rep) {
+  let n = 0;
+  const drop = new Set();
+  rep.items.forEach((r, i) => {
+    const it = itemByKey(S.renderedKeys?.[i]);
+    if (!it || !r.fix) return;
+    if (r.fix.drop) {
+      drop.add(it.key); // the original already says this: the line was misread
+      n += 1;
+      return;
+    }
+    if (r.fix.new_text !== undefined && r.fix.new_text !== it.newText) {
+      it.newText = r.fix.new_text;
+      it.touched = true;
+      n += 1;
+    }
+    if (r.fix.box) { // measure and erase again over a larger box (the OCR box cut off part of the old text)
+      it.box = r.fix.box;
+      it.style = null;
+      it.styleEdited = false;
+      n += 1;
+    }
+  });
+  if (drop.size) {
+    S.items = S.items.filter((it) => !drop.has(it.key));
+    if (drop.has(S.focusKey)) S.focusKey = null;
+  }
+  if (n) touch();
+  if (rep.lines) mergeLines(rep.lines);
+  return n + takeEdits(rep.extra);
+}
+
+async function runAssistant() {
+  const instruction = startAi();
+  if (!instruction) return;
+  const gen = S.gen;
+  clearLog();
+  try {
+    log(`指令：${instruction}`);
+    const before = S.items.filter((it) => it.newText !== it.oldText || it.styleEdited);
+    const data = await plan(instruction, gen);
+    if (!data) return;
+    const planned = new Set(data.edits.map((e) => e.id));
+    const kept = before.filter((it) => !planned.has(it.lineId));
+    if (kept.length) { // e.g. a list brought back from the last time this image was open
+      log(`清單裡原本就有 ${kept.length} 項，會一起套用（不要的話按 ✕ 移除）：`, "warn");
+      for (const it of kept) log(`  ${it.oldText} → ${quote(it.newText)}`);
+    }
+    log(data.edits.length ? `找到 ${data.edits.length} 處要改：${data.reason || ""}` : `AI 沒有找到要改的地方：${data.reason || ""}`,
+      data.edits.length ? "" : "warn");
+    for (const e of data.edits) {
+      const line = S.lines.find((l) => l.id === e.id);
+      if (line) log(`  ${line.text} → ${quote(e.new_text)}`);
+    }
+    if (!S.items.length) return setStatus("AI 沒有找到要改的地方，可改用箭頭指定");
+    const said = new Set();
+    for (let round = 0; ; round++) {
+      log(`${round ? `第 ${round} 輪修正：` : ""}擦除並重繪 ${S.items.length} 行…`);
+      if (!(await ensureApplied()) || gen !== S.gen) return log("套用失敗，已停止", "bad");
+      log("截圖檢查：文字是否正確、舊字是否擦乾淨、是否為繁體…");
+      const rep = await task("AI 助理檢查結果中…", () => api("/api/check", { version: S.version, instruction }));
+      if (gen !== S.gen) return;
+      const bad = rep.items.filter((r) => r.problem);
+      rep.items.forEach((r, i) => {
+        if (r.problem) log(`#${i + 1} ${quote(r.expected)}：${r.problem}`, "warn");
+      });
+      for (const e of rep.extra) {
+        const line = S.lines.find((l) => l.id === e.id);
+        if (line) log(`還要改（${e.why}）：${line.text} → ${quote(e.new_text)}`, "warn");
+      }
+      for (const e of rep.suggest || []) { // a rewording the plan did not ask for: the user decides
+        const line = S.lines.find((l) => l.id === e.id);
+        if (line && !said.has(`${e.id}:${e.new_text}`)) {
+          said.add(`${e.id}:${e.new_text}`);
+          log(`AI 覆核建議（未自動套用，要改請手動）：${line.text} → ${quote(e.new_text)}`);
+        }
+      }
+      if (rep.passed) {
+        log(`檢查通過：${rep.items.length} 處文字正確、擦除乾淨、皆為繁體`, "ok");
+        setStatus("AI 助理完成，檢查通過；滿意後按「另存新檔」");
+        return;
+      }
+      if (round >= MAX_FIX_ROUNDS) {
+        log(`修正 ${MAX_FIX_ROUNDS} 輪後仍有 ${bad.length + rep.extra.length} 個問題，請看上面的說明手動調整`, "bad");
+        setStatus("AI 助理已盡力修正，仍有問題需要手動處理", "error");
+        return;
+      }
+      const n = takeFixes(rep);
+      if (!n) {
+        log("剩下的問題無法自動修正，請看上面的說明手動調整", "bad");
+        setStatus("AI 助理有無法自動修正的問題，需要手動處理", "error");
+        return;
+      }
+      record(`AI 助理修正 ${n} 處`);
+      overlay.draw();
+      syncPanel();
+      if (!S.items.length) {
+        await ensureApplied(); // back to the original: nothing was left to change
+        log("撤銷後已沒有要改的地方，圖片維持原樣", "ok");
+        setStatus("AI 助理完成：圖上原本就是正確的字");
+        return;
+      }
+    }
+  } catch (e) {
+    log(`中斷：${e.message}`, "bad");
+  } finally {
+    endAi();
   }
 }
 
@@ -712,10 +874,11 @@ el.close.addEventListener("click", closeImage);
 el.path.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && el.path.value.trim()) openImage(el.path.value.trim()); });
 $("#btn-settings").addEventListener("click", () => openSettings().catch((e) => setStatus(e.message, "error")));
 $("#btn-plan").addEventListener("click", runPlan);
+$("#btn-assist").addEventListener("click", runAssistant);
 for (const chip of document.querySelectorAll(".chip")) {
   chip.addEventListener("click", () => {
     el.instruction.value = chip.dataset.instruction;
-    runPlan();
+    runAssistant();
   });
 }
 el.apply.addEventListener("click", () => applyAll());
@@ -741,7 +904,7 @@ document.addEventListener("keydown", (ev) => {
     openImage(null);
   } else if (k === "enter") {
     ev.preventDefault();
-    if (ev.target === el.instruction) runPlan(); else applyAll();
+    if (ev.target === el.instruction) runAssistant(); else applyAll();
   }
 });
 

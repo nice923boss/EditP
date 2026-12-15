@@ -53,15 +53,19 @@ def _fill(crop: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return filled[: crop.shape[0], : crop.shape[1]]  # LaMa pads to a multiple of 8
 
 
-def erase(rgb: np.ndarray, boxes: list[Box]) -> np.ndarray:
+def erase(rgb: np.ndarray, boxes: list[Box], rows: list[bool] | None = None) -> np.ndarray:
     """Fill every box, one local crop per box; pixels outside the boxes stay untouched.
 
     Every box reaching into a crop is masked there too: text still waiting to be erased must not
     be the context the fill copies from, or its strokes come back as ghosts in the fill.
+    rows[i] true also masks the whole band of rows box i spans across its crop, and still writes back
+    only the boxes: for a glyph or word inside a line, whose neighbours would otherwise be the context
+    the fill continues, leaving stroke ghosts in the hole.
     """
     out = rgb.copy()
     h, w = rgb.shape[:2]
-    for box in boxes:
+    rows = list(rows) if rows is not None else [False] * len(boxes)
+    for box, row in zip(boxes, rows):
         x1, y1, x2, y2 = box
         if x2 <= x1 or y2 <= y1:
             continue
@@ -71,6 +75,9 @@ def erase(rgb: np.ndarray, boxes: list[Box]) -> np.ndarray:
         mask = np.zeros(crop.shape[:2], np.uint8)
         for bx1, by1, bx2, by2 in boxes:
             mask[max(by1 - cy1, 0):max(by2 - cy1, 0), max(bx1 - cx1, 0):max(bx2 - cx1, 0)] = 255
-        filled = _fill(crop, mask)
+        fill_mask = mask.copy()
+        if row:
+            fill_mask[max(y1 - cy1, 0):max(y2 - cy1, 0), :] = 255
+        filled = _fill(crop, fill_mask)
         out[cy1:cy2, cx1:cx2] = np.where(mask[..., None] > 0, filled, crop)
     return out

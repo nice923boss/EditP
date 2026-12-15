@@ -116,6 +116,17 @@ def test_restore_switches_between_renders(opened):
     assert opened.post("/api/restore", json={"version": 7}).status_code == 404
 
 
+def test_render_versions_never_repeat_across_images(client, monkeypatch):
+    """The result URL carries the version; a reopened image restarting at 1 would show the last image's render."""
+    seen = []
+    for _ in range(2):  # two images opened one after the other, each with a fresh state
+        monkeypatch.setattr(server, "_state", {
+            "path": "x.png", "rgb": np.zeros((8, 8, 3), np.uint8), "alpha": None, "key": "k", "lines": [],
+            "read": True, "erase_cache": {}, "result": None, "version": 0, "results": {}, "saved": []})
+        seen += [client.post("/api/render", json={"edits": []}).json()["version"] for _ in range(2)]
+    assert len(set(seen)) == 4 and 0 not in seen
+
+
 def test_close_unloads_the_image(opened):
     assert opened.get("/api/current").json()["name"] == "海報.png"
     assert opened.post("/api/close").status_code == 200

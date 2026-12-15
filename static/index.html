@@ -56,15 +56,20 @@
 
   <aside class="panel">
     <section class="card">
-      <h2>AI 指令</h2>
-      <textarea id="instruction" rows="3" placeholder="例如：把「限時特賣」改成「限時優惠」、刪除底部的亂碼"></textarea>
+      <h2>AI 助理</h2>
+      <textarea id="instruction" rows="3" placeholder="例如：將圖片中的所有錯字修正，並且將年份改成 2028"></textarea>
       <div class="row">
         <button class="chip" data-instruction="修正圖上的錯字">修正錯字</button>
         <button class="chip" data-instruction="刪除圖上的亂碼">刪除亂碼</button>
+        <button class="chip" data-instruction="把圖上的簡體字改成繁體中文">轉繁體</button>
+      </div>
+      <div class="row">
+        <button id="btn-plan" title="只把要改的字列進清單，不套用">只解析</button>
         <span class="spacer"></span>
-        <button id="btn-plan">AI 解析</button>
+        <button id="btn-assist" class="primary" title="解析、套用，再截圖檢查文字、擦除與繁體，有問題自動修正（最多 2 輪）">交給 AI</button>
       </div>
       <p id="plan-reason" class="reason" hidden></p>
+      <ol id="ai-log" class="ai-log" hidden></ol>
     </section>
 
     <section class="card list-card">
@@ -130,7 +135,7 @@
     <h2>用法與快捷鍵</h2>
     <ol class="help-steps">
       <li>開啟圖片：按「開啟圖片…」、貼上路徑、拖進視窗，或複製圖片後按 Ctrl+V。</li>
-      <li>指定要改的字：用箭頭點文字行，或用框選圈出 OCR 沒抓到的字；也可以在「AI 指令」用一句話描述。</li>
+      <li>指定要改的字：用箭頭點文字行，或用框選圈出 OCR 沒抓到的字；也可以在「AI 助理」用一句話描述，按「交給 AI」會自動套用並截圖檢查錯字、殘影與簡體字。</li>
       <li>在標籤或清單輸入新內容，留空代表刪除那行字。</li>
       <li>按「全部套用」，滿意後按「另存新檔」或「另存到…」。原圖不會被覆蓋。</li>
       <li>做完按「清空」，下次打開就是空白畫面，不會再帶出這張圖。</li>
@@ -138,7 +143,7 @@
     <table class="keys">
       <tr><td>Ctrl+O</td><td>開啟圖片</td></tr>
       <tr><td>Ctrl+V</td><td>貼上剪貼簿的圖片</td></tr>
-      <tr><td>Ctrl+Enter</td><td>全部套用（在 AI 指令框內是 AI 解析）</td></tr>
+      <tr><td>Ctrl+Enter</td><td>全部套用（在 AI 助理框內是「交給 AI」）</td></tr>
       <tr><td>Ctrl+Z／Ctrl+Y</td><td>復原／重做（含套用後的圖）</td></tr>
       <tr><td>Ctrl+S</td><td>另存新檔（原圖旁的 _edited）</td></tr>
       <tr><td>Ctrl+Shift+S</td><td>另存到指定位置</td></tr>

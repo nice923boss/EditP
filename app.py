@@ -37,6 +37,8 @@ def check() -> int:
     print(f"[check] 缺少套件：{'、'.join(missing)}" if missing else "[check] 套件齊全", flush=True)
     if not missing and any(importlib.util.find_spec(name) is None for name in OPTIONAL):
         print("[check] 未安裝 LaMa，擦除會改用 OpenCV；跑 install.bat 可補裝", flush=True)
+    if not missing and importlib.util.find_spec("opencc") is None:
+        print("[check] 未安裝 opencc，OCR 讀成的簡體字不會轉成繁體；跑 install.bat 可補裝", flush=True)
     return 1 if missing else 0
 
 

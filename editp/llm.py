@@ -312,10 +312,11 @@ def normalize(edits: list, lines: list[dict]) -> list[dict]:
     return [{"id": i, "new_text": t} for i, t in out.items()]
 
 
-def plan(cfg: dict, rgb: np.ndarray, lines: list[dict], instruction: str) -> dict:
-    """{edits: [{id, new_text}], reason, source}. lines should already be corrected by read()."""
+def plan(cfg: dict, rgb: np.ndarray, lines: list[dict], instruction: str, note: str = "") -> dict:
+    """{edits: [{id, new_text}], reason, source}. lines should already be corrected by read().
+    note is appended after the instruction (the assistant's re-check of a rendered result uses it)."""
     pairs = explicit_replacements(instruction) or []
-    if pairs:
+    if pairs and not note:
         edits = replace_in_lines(lines, pairs)
         if edits is not None:
             return {"edits": edits, "reason": "指令是明確的文字替換，直接套用", "source": "rule"}
@@ -325,7 +326,7 @@ def plan(cfg: dict, rgb: np.ndarray, lines: list[dict], instruction: str) -> dic
         f"\n注意：「{old}」這幾個字不在任何一行裡。如果指令是要替換這幾個字，found 設 false；"
         "只有它是在描述某一行（例如「標題」「店名」「第三行」）時才修改。"
         for old in absent
-    )
+    ) + (f"\n{note}" if note else "")
     h, w = rgb.shape[:2]
     prompt = PLAN_PROMPT.format(
         lines=describe_lines(lines, w, h), layout=layout_map(lines, w), instruction=instruction, hint=hint
@@ -342,3 +343,52 @@ _RULE_REF = re.compile(r"[（(]?(?:根據|依照|依據|按照|符合|違反)?\s
 def clean_reason(text: str) -> str:
     """The model cites the prompt's rule numbers ('根據規則8'), which mean nothing to the user: drop them."""
     return _RULE_REF.sub("", text).strip()
+
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {"type": "array", "items": {"type": "object", "properties": {
+            "n": {"type": "integer"},
+            "before": {"type": "string", "maxLength": 200},
+            "seen": {"type": "string", "maxLength": 200},
+            "text_ok": {"type": "boolean"},
+            "clean": {"type": "boolean"},
+            "traditional": {"type": "boolean"},
+            "problem": {"type": "string", "maxLength": 120},
+        }, "required": ["n", "before", "seen", "text_ok", "clean", "traditional", "problem"]}},
+    },
+    "required": ["items"],
+}
+
+REVIEW_PROMPT = """這張圖是 {count} 處文字修改的對照。每處標著編號 #n，上面一條是「修改前」，下面一條是「修改後」。
+每處修改後應該出現的文字：
+{expected}
+
+每一條的左右兩側多留了一些背景，方便看邊緣。請逐處回答：
+- before：「修改前」那一條圖上原本的文字，一筆一畫照圖抄，不要參考上面應該出現的文字。
+- seen：「修改後」那一條實際看到的文字，連標點一起照抄（刪除的話看不到字就寫空字串）。
+- text_ok：修改後看到的文字和應該出現的文字一致（全形半形、字距差異不算錯；缺字、多字、錯字、重複的標點例如「、、」、方框缺字符號 ☒ 都算錯）。
+- clean：舊字擦乾淨了：修改後的字前後沒有留下舊字的殘影、筆畫、標點、描邊、陰影，原本的底色、圓角色塊、外框沒有被弄髒或變糊，也沒有和周圍背景接不起來的色塊。
+- traditional：修改後的中文字全部是繁體中文（臺灣用字），沒有簡體字。
+- problem：有問題時用一句繁體中文說明是哪裡，沒問題寫空字串。
+每處回一筆，n 是編號。"""
+
+
+def review(cfg: dict, sheet: np.ndarray, expected: list[tuple[int, str, str]]) -> dict[int, dict]:
+    """Look at a before/after sheet (assistant.sheets) and judge each change: {n: {before, seen, text_ok, clean,
+    traditional, problem}}. expected is [(n, new_text, ocr_after)]; the OCR reading of the result is a hint for small text."""
+    rows = []
+    for n, text, read in expected:
+        want = f"「{text}」" if text.strip() else "（刪除這行，應該只剩背景，看不到任何字）"
+        rows.append(f"#{n}：{want}" + (f"（OCR 在修改後讀到「{read}」，僅供參考）" if read else ""))
+    content = [{"type": "image_url", "image_url": {"url": encode_image(sheet)}},
+               {"type": "text", "text": REVIEW_PROMPT.format(count=len(expected), expected="\n".join(rows))}]
+    out = chat(cfg, content, REVIEW_SCHEMA, "review", max_tokens=400 + 160 * len(expected))
+    got = {}
+    for e in out.get("items") or []:
+        if isinstance(e, dict) and isinstance(e.get("n"), int):
+            got[e["n"]] = {"before": str(e.get("before") or "").strip(), "seen": str(e.get("seen") or "").strip(), "text_ok": bool(e.get("text_ok")),
+                           "clean": bool(e.get("clean")), "traditional": bool(e.get("traditional", True)),
+                           "problem": clean_reason(str(e.get("problem") or ""))}
+    return got

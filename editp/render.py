@@ -15,6 +15,17 @@ FONT_DIRS = (
     Path.home() / r"AppData\Local\Microsoft\Windows\Fonts",  # fonts installed for one user
 )
 FONT_FILES = {"sans": ("NotoSansTC-VF.ttf", True), "serif": ("NotoSerifTC-VF.ttf", True), "kai": ("kaiu.ttf", False)}
+# fonts that draw a character the chosen font lacks (a simplified character typed or left by OCR, a rare one),
+# tried in order; without them FreeType draws its "missing glyph" box. (file, variable, bold file or None)
+_SANS_FALLBACK = (("NotoSansTC-VF.ttf", True, None), ("NotoSansHK-VF.ttf", True, None), ("NotoSansSC-VF.ttf", True, None),
+                  ("msjh.ttc", False, "msjhbd.ttc"), ("msyh.ttc", False, "msyhbd.ttc"))
+FALLBACK_FILES = {
+    "sans": _SANS_FALLBACK,
+    "serif": (("NotoSerifTC-VF.ttf", True, None), ("NotoSerifHK-VF.ttf", True, None), ("NotoSerifSC-VF.ttf", True, None),
+              ("mingliu.ttc", False, None), ("simsun.ttc", False, None), *_SANS_FALLBACK),
+    "kai": _SANS_FALLBACK,
+}
+NO_GLYPH = "\U0010ffff"  # a noncharacter no font maps: draws the font's missing-glyph box
 
 
 def find_font(name: str) -> Path | None:
@@ -34,26 +45,84 @@ def from_hex(color: str) -> np.ndarray:
 @lru_cache(maxsize=512)
 def get_font(family: str, size: float, weight: int) -> ImageFont.FreeTypeFont:
     path, variable = FONTS.get(family) or FONTS["sans"]  # kaiu.ttf ships only with Traditional Chinese Windows
+    font = _load(path, size, weight, variable)
+    font.editp_family = family  # glyphs() picks fallback fonts for this family at this weight
+    return font
+
+
+def _load(path: str, size: float, weight: int, variable: bool) -> ImageFont.FreeTypeFont:
     font = ImageFont.truetype(path, max(1.0, size))
     if variable:
         font.set_variation_by_axes([weight])
+    font.editp_weight = weight
     return font
+
+
+@lru_cache(maxsize=None)
+def _missing_box(path: str) -> bytes:
+    return _probe(path, NO_GLYPH)
+
+
+def _probe(path: str, char: str) -> bytes:
+    font = ImageFont.truetype(path, 32)
+    img = Image.new("L", (96, 96), 0)
+    ImageDraw.Draw(img).text((16, 16), char, font=font, fill=255)
+    return img.tobytes()
+
+
+@lru_cache(maxsize=65536)
+def has_glyph(path: str, char: str) -> bool:
+    """Whether the font at path draws char itself instead of its missing-glyph box."""
+    return char.isspace() or _probe(path, char) != _missing_box(path)
+
+
+@lru_cache(maxsize=4096)
+def _fallback(family: str, path: str, size: float, weight: int, char: str) -> ImageFont.FreeTypeFont | None:
+    """A font that has char, in the order of FALLBACK_FILES[family], at the same size and weight; None if none has."""
+    for name, variable, bold in FALLBACK_FILES.get(family, _SANS_FALLBACK):
+        f = find_font(bold if bold and weight >= 600 else name) or find_font(name)
+        if f and str(f) != path and has_glyph(str(f), char):
+            return _cached_load(str(f), size, weight, variable)
+    return None
+
+
+@lru_cache(maxsize=256)
+def _cached_load(path: str, size: float, weight: int, variable: bool) -> ImageFont.FreeTypeFont:
+    return _load(path, size, weight, variable)
+
+
+def _runs(text: str, font: ImageFont.FreeTypeFont) -> list[tuple[str, ImageFont.FreeTypeFont]]:
+    """text split into runs drawn by one font each: font itself, or a fallback for characters it lacks."""
+    family, weight = getattr(font, "editp_family", "sans"), getattr(font, "editp_weight", 400)
+    runs: list[tuple[str, ImageFont.FreeTypeFont]] = []
+    for c in text:
+        f = font if has_glyph(font.path, c) else (_fallback(family, font.path, font.size, weight, c) or font)
+        if runs and runs[-1][1] is f:
+            runs[-1] = (runs[-1][0] + c, f)
+        else:
+            runs.append((c, f))
+    return runs
 
 
 def glyphs(text: str, font: ImageFont.FreeTypeFont, tracking: float) -> tuple[np.ndarray, tuple[int, int]]:
     """Alpha mask (0-255) of text, and where the text origin sits inside it."""
     size = font.size
-    advance = sum(font.getlength(c) for c in text) + tracking * max(0, len(text) - 1)
+    runs = _runs(text, font)
+    advance = sum(f.getlength(c) for run, f in runs for c in run) + tracking * max(0, len(text) - 1)
     ox, oy = int(size) + 2, int(size * 0.5) + 2
     img = Image.new("L", (int(ox + max(advance, size) + size) + 4, int(size * 2.5) + 4), 0)
     d = ImageDraw.Draw(img)
-    if abs(tracking) < 0.25:
-        d.text((ox, oy), text, font=font, fill=255)
-    else:
-        x = float(ox)
-        for c in text:
-            d.text((x, oy), c, font=font, fill=255)
-            x += font.getlength(c) + tracking
+    ascent = font.getmetrics()[0]
+    x = float(ox)
+    for run, f in runs:
+        y = oy + ascent - f.getmetrics()[0]  # text is drawn from its ascender line: this puts every font on one baseline
+        if abs(tracking) < 0.25:
+            d.text((x, y), run, font=f, fill=255)
+            x += f.getlength(run)
+        else:
+            for c in run:
+                d.text((x, y), c, font=f, fill=255)
+                x += f.getlength(c) + tracking
     return np.array(img), (ox, oy)
 
 
@@ -191,6 +260,25 @@ def fit_size(style: dict, text: str, box: Sequence[float]) -> float | None:
     return None if s == size else float(s)
 
 
+def width_size(style: dict, text: str) -> float | None:
+    """Font size at which text's ink is exactly as wide as style['ink'] (tracking scales with it): larger or
+    smaller than style['size']. For a line cut off at the image edge, or a new line that must span a width."""
+    target = float(style["ink"][2] - style["ink"][0])
+    size, weight = float(style["size"]), int(style["weight"])
+    tracking = float(style.get("tracking", 0))
+    if target < 1 or not text.strip():
+        return None
+    s = size
+    for _ in range(8):  # ink width is close to proportional to size: two or three steps settle it
+        shape = _shape(text, style["font"], s, weight, tracking * s / size)
+        if shape is None:
+            return None
+        if abs(shape.shape[1] - target) <= 0.5:
+            break
+        s = max(1.0, s * target / shape.shape[1])
+    return round(s, 2)
+
+
 def _glow_alpha(alpha: np.ndarray, radius: int, strength: float) -> np.ndarray:
     """Blurred halo scaled so its opacity 3 px outside the strokes equals strength."""
     blur = cv2.GaussianBlur(alpha, (0, 0), max(radius / 2.0, 0.8))
@@ -246,10 +334,18 @@ def draw(rgb: np.ndarray, style: dict, text: str) -> np.ndarray:
     if b is None:
         return rgb
     ix1, iy1, ix2, iy2 = style["ink"]
-    # vertical: the reference text's ink is centred on the original ink, so every glyph shares its baseline
+    # vertical: the reference text's ink is centred on the original ink, so every glyph shares its baseline.
+    # valign 'top' / 'bottom' pins its top or bottom edge instead: for a line cut off at the image edge, whose
+    # visible top is known but whose height is not
     ra, (rox, roy) = glyphs(style.get("ref_text") or text, font, tracking)
     rb = ink_box(ra) or b
-    origin_y = (iy1 + iy2) / 2 - ((rb[1] + rb[3]) / 2 - roy)
+    valign = style.get("valign", "center")
+    if valign == "top":
+        origin_y = iy1 - (rb[1] - roy)
+    elif valign == "bottom":
+        origin_y = iy2 - (rb[3] - roy)
+    else:
+        origin_y = (iy1 + iy2) / 2 - ((rb[1] + rb[3]) / 2 - roy)
     left_edge, right_edge = b[0] - ox, b[2] - ox
     align = style.get("align", "left")
     if align == "center":
